@@ -71,7 +71,17 @@ cp -f "$appdir/cordova.js"   "$deploydir/"
 echo "Packaging..."
 palm-package "$deploydir" -o "$bindir" || die "palm-package failed"
 
-ipk=$(ls "$bindir"/*.ipk 2>/dev/null | head -1)
+# Derive the exact package filename from appinfo.json (id + version) so we
+# never grab a stale build of a different version left behind in bin/.
+# (A plain `ls | head -1` sorts alphabetically, so an old 1.0.0 beats 1.1.0.)
+appid=$(node -e 'process.stdout.write(String(require(process.argv[1]).id || ""))' "$appdir/appinfo.json" 2>/dev/null)
+appver=$(node -e 'process.stdout.write(String(require(process.argv[1]).version || ""))' "$appdir/appinfo.json" 2>/dev/null)
+if [ -n "$appid" ] && [ -n "$appver" ] && [ -f "$bindir/${appid}_${appver}_all.ipk" ]; then
+    ipk="$bindir/${appid}_${appver}_all.ipk"
+else
+    # Fallback: newest .ipk by modification time (never alphabetical)
+    ipk=$(ls -t "$bindir"/*.ipk 2>/dev/null | head -1)
+fi
 [ -n "$ipk" ] || die "palm-package succeeded but no .ipk found in $bindir"
 
 echo ""

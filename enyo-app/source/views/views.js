@@ -31,8 +31,19 @@ enyo.kind({
     published: {
         message: null
     },
+    events: {
+        onRetry: ""
+    },
     components: [
-        {name: "bubble", classes: "message-bubble"}
+        {name: "bubble", classes: "message-bubble"},
+        {name: "copyBtn", tag: "div", classes: "msg-copy-btn", content: "Copy",
+         showing: false, ontap: "copyText"},
+        // Shown beside a user bubble only when its reply failed to come back.
+        {name: "retryRow", classes: "msg-retry-row", showing: false, components: [
+            {name: "retryErr", tag: "span", classes: "msg-retry-err"},
+            {name: "retryBtn", tag: "span", classes: "msg-retry-btn",
+             content: "Retry", ontap: "retryTapped"}
+        ]}
     ],
     create: function() {
         this.inherited(arguments);
@@ -49,10 +60,50 @@ enyo.kind({
         if (this.message.role === "user") {
             this.addClass("message-user");
             this.$.bubble.addClass("bubble-user");
+            this.$.copyBtn.setShowing(false);
         } else {
             this.addClass("message-assistant");
             this.$.bubble.addClass("bubble-assistant");
+            this.$.copyBtn.setShowing(true);
         }
+    },
+    // Select the bubble text and copy it. Old WebKit may not support
+    // execCommand("copy"); if so, the text is left selected so the user can
+    // copy it with the system text-selection menu.
+    copyText: function() {
+        var node = this.$.bubble.hasNode();
+        if (!node) { return; }
+        try {
+            var range = document.createRange();
+            range.selectNodeContents(node);
+            var sel = window.getSelection();
+            sel.removeAllRanges();
+            sel.addRange(range);
+            var ok = false;
+            try { ok = document.execCommand("copy"); } catch (e) {}
+            if (ok) {
+                sel.removeAllRanges();
+                this.$.copyBtn.setContent("Copied");
+                var self = this;
+                setTimeout(function() {
+                    if (self.$.copyBtn && self.$.copyBtn.hasNode()) {
+                        self.$.copyBtn.setContent("Copy");
+                    }
+                }, 1500);
+            }
+        } catch (e) {}
+    },
+    showRetry: function(errMsg) {
+        if (this.$.retryErr) {
+            this.$.retryErr.setContent(errMsg ? ("Failed: " + errMsg) : "Failed");
+        }
+        this.$.retryRow.setShowing(true);
+    },
+    hideRetry: function() {
+        if (this.$.retryRow) { this.$.retryRow.setShowing(false); }
+    },
+    retryTapped: function() {
+        this.doRetry();
     }
 });
 
@@ -339,10 +390,13 @@ enyo.kind({
             {kind: "enyo.FittableColumns", components: [
                 {name: "messageInput", kind: "App.MessageInput",
                  fit: true,
-                 classes: "message-input",
-                 onkeydown: "inputKeyDown"},
+                 classes: "message-input"},
+                // ondown (not ontap): while the input is focused the VKB is up;
+                // the first tap blurs the field and the reflow moves the button
+                // out from under the finger, so the composed tap never lands.
+                // Acting on press captures the send before that reflow.
                 {name: "sendBtn", kind: "onyx.Button", content: "Send",
-                 classes: "send-btn", ontap: "sendMessage"}
+                 classes: "send-btn", ondown: "sendOrStop"}
             ]}
         ]}
     ],
@@ -404,13 +458,15 @@ enyo.kind({
 
         var msgs = this.conversation.getAll();
         for (i = 0; i < msgs.length; i++) {
-            this.$.messageList.createComponent(
-                {kind: "App.MessageItem", message: msgs[i]},
+            // Render each item individually -- the proven-reliable pattern on
+            // this WebKit (same as appendMessage). messageList.render() once
+            // can fail to repaint after a destroy/recreate across panel
+            // switches, leaving a blank list.
+            var item = this.$.messageList.createComponent(
+                {kind: "App.MessageItem", message: msgs[i], onRetry: "handleMessageRetry"},
                 {owner: this}
             );
-        }
-        if (msgs.length > 0) {
-            this.$.messageList.render();
+            item.render();
         }
         this.scrollToBottom();
     },
@@ -418,11 +474,12 @@ enyo.kind({
     // Efficiently append a single new message without rebuilding the whole list
     appendMessage: function(msg) {
         var item = this.$.messageList.createComponent(
-            {kind: "App.MessageItem", message: msg},
+            {kind: "App.MessageItem", message: msg, onRetry: "handleMessageRetry"},
             {owner: this}
         );
         item.render();
         this.scrollToBottom();
+        return item;
     },
 
     scrollToBottom: function() {
@@ -432,16 +489,13 @@ enyo.kind({
         }, 60);
     },
 
-    inputKeyDown: function(sender, event) {
-        if (event.keyCode === 13 && !event.shiftKey) {
-            event.preventDefault();
-            this.sendMessage();
-            return true;
-        }
-    },
-
+    // Delivered from JustType: start a fresh conversation (a JustType query is
+    // a new intent, not a continuation of whatever was last open), then send.
     handleJustTypeQuery: function(query) {
         if (!this.credentials.hasApiKey()) { return; }
+        if (this.sending) { this.stopRequest(); }
+        this.conversation.newConversation();
+        this.refreshMessages();
         this.$.messageInput.setValue(query);
         this.sendMessage();
     },
@@ -462,9 +516,16 @@ enyo.kind({
         this.$.messageInput.setValue("");
         this.appendMessage({role: "user", content: text});
 
-        // Lock UI while waiting
+        this._dispatch();
+    },
+
+    // Shared request path for sendMessage() and retry: fire the current
+    // conversation window at the API and render the reply. While it's in
+    // flight the Send button becomes a Stop button.
+    _dispatch: function() {
+        this._clearRetries();
         this.sending = true;
-        this.$.sendBtn.setDisabled(true);
+        this.$.sendBtn.setContent("Stop");
         this.$.thinkingRow.setShowing(true);
         this.scrollToBottom();
 
@@ -478,16 +539,68 @@ enyo.kind({
                 self.conversation.addMessage("assistant", responseText);
                 self.$.thinkingRow.setShowing(false);
                 self.appendMessage({role: "assistant", content: responseText});
-                self.sending = false;
-                self.$.sendBtn.setDisabled(false);
+                self._finishSend();
             },
             function(errMsg) {
                 self.$.thinkingRow.setShowing(false);
-                self.appendMessage({role: "assistant", content: "[Error: " + errMsg + "]"});
-                self.sending = false;
-                self.$.sendBtn.setDisabled(false);
+                self._finishSend();
+                // No reply came back -- offer a retry beside the user's bubble
+                // instead of dropping an error message into the transcript.
+                var item = self._lastUserItem();
+                if (item) { item.showRetry(errMsg); }
+                self.scrollToBottom();
             }
         );
+    },
+
+    _finishSend: function() {
+        this.sending = false;
+        this.$.sendBtn.setContent("Send");
+    },
+
+    // Tapped on the "Retry" beside a failed user message -- re-send the turn.
+    handleMessageRetry: function() {
+        if (this.sending) { return; }
+        this._dispatch();
+    },
+
+    // Hide any retry affordances currently showing on message bubbles.
+    _clearRetries: function() {
+        var children = this.$.messageList.getClientControls();
+        for (var i = 0; i < children.length; i++) {
+            if (children[i].hideRetry) { children[i].hideRetry(); }
+        }
+    },
+
+    // The most recent user message bubble (whose reply may have failed).
+    _lastUserItem: function() {
+        var children = this.$.messageList.getClientControls();
+        for (var i = children.length - 1; i >= 0; i--) {
+            var m = children[i].message;
+            if (m && m.role === "user") { return children[i]; }
+        }
+        return null;
+    },
+
+    // Send button doubles as Stop while a request is in flight.
+    // We listen on "down" (not "tap") so a single press works while the VKB is
+    // up -- but old WebKit emits a ghost duplicate press (touchstart then an
+    // emulated mousedown ~300ms later). Without this guard the first press
+    // sends and the ghost press immediately taps Stop, cancelling the request.
+    sendOrStop: function() {
+        var now = (new Date()).getTime();
+        if (this._lastSendDown && (now - this._lastSendDown) < 500) { return; }
+        this._lastSendDown = now;
+
+        if (this.sending) { this.stopRequest(); }
+        else { this.sendMessage(); }
+    },
+
+    stopRequest: function() {
+        if (!this.sending) { return; }
+        this.api.cancel();
+        this.$.thinkingRow.setShowing(false);
+        this._finishSend();
     }
 });
 
@@ -509,6 +622,27 @@ enyo.kind({
 
     rendered: function() {
         this.inherited(arguments);
+
+        // JustType launch bridge. enyo.Application (a ViewController) never
+        // fires rendered(), so we wire it here -- RootView is a Control, so
+        // this genuinely runs. Publish the view and drain any query the launch
+        // handler stashed before the view existed.
+        App._appView = this;
+        if (App._pendingQuery) {
+            var q = App._pendingQuery;
+            App._pendingQuery = null;
+            this.handleJustTypeQuery(q);
+        }
+        // Cold-launch params may already be set (deduped against deviceready).
+        if (window.PalmSystem) {
+            _jtOnLaunchParams(PalmSystem.launchParams);
+        }
+
+        // FittableRows needs a resize after first paint to compute heights.
+        setTimeout(function() {
+            enyo.dispatch(window, {type: "resize"});
+        }, 150);
+
         var creds = new App.Credentials();
         if (!creds.hasApiKey()) {
             this.$.settingsView.setIsFirstRun(true);
@@ -534,6 +668,11 @@ enyo.kind({
     returnToChat: function() {
         this.setIndex(0);
         this.$.chatView.refreshMessages();
+        // CardArranger can leave the chat card's FittableRows scroller
+        // collapsed after switching away and back; nudge a relayout.
+        setTimeout(function() {
+            enyo.dispatch(window, {type: "resize"});
+        }, 0);
     },
 
     handleJustTypeQuery: function(query) {

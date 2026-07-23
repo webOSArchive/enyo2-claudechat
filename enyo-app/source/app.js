@@ -1,61 +1,58 @@
-// Module-level state for JustType launch handling.
-// Registered at script-load time so we catch deviceready regardless of
-// whether it fires before or after rendered().
+// JustType / Universal Search launch handling.
+//
+// webOS launches the app with PalmSystem.launchParams = {"query": "<text>"}.
+// (See appinfo.json: universalSearch.launchParam must be an OBJECT mapping the
+// param name to the #{searchTerms} placeholder -- a bare string delivers no
+// query.) We read that param string on two occasions:
+//   - cold start: the "deviceready" listener (drained in App.RootView.rendered
+//                 if the view isn't up yet), plus a fallback read in rendered()
+//   - warm start: the Cordova "resume" event -- LunaSysMgr foregrounds the app
+//                 via Mojo.stageActivated, which cordova-webos.js surfaces as
+//                 "resume". Enyo 2 gets no Mojo/relaunch events of its own.
+//
+// The view target is published from App.RootView.rendered(), NOT
+// App.Application.rendered(): enyo.Application is a ViewController, and only
+// Controls receive a rendered() lifecycle callback, so an Application-level
+// rendered() override would never run.
 var App = App || {};
-App._justTypeQuery = null;   // query waiting to be delivered to the view
-App._appView      = null;    // set by rendered() once the view exists
+App._appView = null;      // the RootView, set by App.RootView.rendered()
+App._pendingQuery = null; // a query that arrived before the view existed
+App._lastRaw = null;      // dedupe: raw launchParams string already handled
 
-function _appProcessJustType(query) {
-    if (!query) { return; }
-    if (App._appView) {
-        App._appView.handleJustTypeQuery(query);
-    } else {
-        App._justTypeQuery = query;   // rendered() will pick this up
+// webOS URI-encodes the text it substitutes for #{searchTerms} (e.g. spaces
+// arrive as %20), so decode it -- tolerantly, since a stray "%" would throw.
+function _jtDecode(s) {
+    try { return decodeURIComponent(s); }
+    catch (e) {
+        try { return decodeURI(s); } catch (e2) { return s; }
     }
 }
 
-document.addEventListener('deviceready', function() {
-    if (!window.PalmSystem) { return; }
+function _jtOnLaunchParams(raw) {
+    if (!raw || raw === App._lastRaw) { return; }
+    App._lastRaw = raw;
 
-    // Cold start: params already set in PalmSystem at launch time
-    try {
-        var lp = JSON.parse(PalmSystem.launchParams) || {};
-        if (lp.query) { _appProcessJustType(lp.query); }
-    } catch(e) {}
+    var lp = null;
+    try { lp = JSON.parse(raw); } catch (e) { return; }
+    if (!lp || !lp.query) { return; }
 
-    // Warm start: chain onto Mojo.relaunch (cordova-webos.js set it up
-    // in its own deviceready handler which fired before ours)
-    var prev = window.Mojo && window.Mojo.relaunch;
-    if (window.Mojo) {
-        window.Mojo.relaunch = function() {
-            try {
-                var lp2 = JSON.parse(PalmSystem.launchParams) || {};
-                if (lp2.query) { _appProcessJustType(lp2.query); }
-            } catch(e) {}
-            return prev ? prev() : true;
-        };
-    }
+    var query = _jtDecode(lp.query);
+    if (App._appView) { App._appView.handleJustTypeQuery(query); }
+    else { App._pendingQuery = query; }
+}
+
+document.addEventListener("deviceready", function() {
+    if (window.PalmSystem) { _jtOnLaunchParams(PalmSystem.launchParams); }
+}, false);
+
+document.addEventListener("resume", function() {
+    if (window.PalmSystem) { _jtOnLaunchParams(PalmSystem.launchParams); }
 }, false);
 
 enyo.kind({
     name: "App.Application",
     kind: "enyo.Application",
-    view: "App.RootView",
-    rendered: function() {
-        this.inherited(arguments);
-        setTimeout(function() {
-            enyo.dispatch(window, {type: "resize"});
-        }, 150);
-
-        App._appView = this.view;
-
-        // Consume any query that arrived before the view was ready
-        if (App._justTypeQuery) {
-            var q = App._justTypeQuery;
-            App._justTypeQuery = null;
-            this.view.handleJustTypeQuery(q);
-        }
-    }
+    view: "App.RootView"
 });
 
 enyo.ready(function() {
