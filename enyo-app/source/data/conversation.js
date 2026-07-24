@@ -56,10 +56,15 @@ enyo.kind({
     // Keeps the last MAX_API_TURNS pairs (user+assistant = 2 items each).
     getApiMessages: function() {
         var maxItems = this.MAX_API_TURNS * 2;
-        if (this.messages.length <= maxItems) {
-            return this.messages;
-        }
-        return this.messages.slice(this.messages.length - maxItems);
+        var window = (this.messages.length <= maxItems)
+            ? this.messages
+            : this.messages.slice(this.messages.length - maxItems);
+        // The API requires the first message to be role "user". Drop any leading
+        // non-user messages -- e.g. the book-chat intro bubble, or an assistant
+        // turn the sliding window happened to start on.
+        var i = 0;
+        while (i < window.length && window[i].role !== "user") { i++; }
+        return (i === 0) ? window : window.slice(i);
     },
 
     isEmpty: function() {

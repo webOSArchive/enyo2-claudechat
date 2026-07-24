@@ -434,8 +434,14 @@ enyo.kind({
         this.$.updatePopup.hide();
     },
 
+    // Book context (from a Papyrus-style bookchat handoff) that is layered onto
+    // the system prompt for the current conversation. Held in memory only —
+    // cleared whenever a different intent starts a new conversation.
+    _bookContext: null,
+
     newChat: function() {
         if (this.sending) { return; }
+        this._bookContext = null;
         this.conversation.newConversation();
         this.refreshMessages();
     },
@@ -494,10 +500,39 @@ enyo.kind({
     handleJustTypeQuery: function(query) {
         if (!this.credentials.hasApiKey()) { return; }
         if (this.sending) { this.stopRequest(); }
+        this._bookContext = null;   // a search is a fresh intent, not a book chat
         this.conversation.newConversation();
         this.refreshMessages();
         this.$.messageInput.setValue(query);
         this.sendMessage();
+    },
+
+    // Delivered from a bookchat handoff (e.g. Papyrus "Discuss in Claude...").
+    // Unlike a JustType query we do NOT auto-send: the passage is attached as
+    // hidden context (see _dispatch) and the user types their own question. We
+    // show a small visual cue so the empty chat is clearly "primed" with a book.
+    handleBookChat: function(bc) {
+        if (this.sending) { this.stopRequest(); }
+        this.conversation.newConversation();
+        this._bookContext = (bc && bc.context) ? bc : null;
+
+        var who = (bc && bc.title)
+            ? ('"' + bc.title + '"' + (bc.author ? (" by " + bc.author) : ""))
+            : "this book";
+        // Persist the intro as a real assistant message so it survives refreshes
+        // (e.g. after visiting History) and becomes the conversation's history
+        // preview. It is stripped from the API window by getApiMessages() — a
+        // leading assistant turn would be rejected — so the model never sees it.
+        this.conversation.addMessage("assistant",
+            "Let's talk about " + who +
+            ". Ask me anything about the page you're reading.");
+        this.refreshMessages();
+        this.$.messageInput.setValue("");
+
+        // No key yet: route to setup. The context stays in memory for after.
+        if (!this.credentials.hasApiKey()) {
+            this.doShowSettings({conversation: this.conversation});
+        }
     },
 
     sendMessage: function() {
@@ -529,12 +564,19 @@ enyo.kind({
         this.$.thinkingRow.setShowing(true);
         this.scrollToBottom();
 
+        // Layer the book passage (if any) onto the user's system prompt for this
+        // conversation, without touching their saved prompt.
+        var systemPrompt = this.credentials.getSystemPrompt();
+        if (this._bookContext && this._bookContext.context) {
+            systemPrompt = this._composeBookSystemPrompt(systemPrompt, this._bookContext);
+        }
+
         var self = this;
         this.api.sendMessage(
             this.credentials.getApiKey(),
             this.credentials.getModel(),
             this.conversation.getApiMessages(),
-            this.credentials.getSystemPrompt(),
+            systemPrompt,
             function(responseText) {
                 self.conversation.addMessage("assistant", responseText);
                 self.$.thinkingRow.setShowing(false);
@@ -556,6 +598,22 @@ enyo.kind({
     _finishSend: function() {
         this.sending = false;
         this.$.sendBtn.setContent("Send");
+    },
+
+    // Build the effective system prompt for a book chat: the user's own prompt
+    // (if any) followed by the passage as context. Kept out of the visible
+    // transcript and never written to the saved system prompt.
+    _composeBookSystemPrompt: function(base, bc) {
+        var title  = bc.title ? ("“" + bc.title + "”") : "a book";
+        var author = bc.author ? (" by " + bc.author) : "";
+        var preamble =
+            "The user is reading " + title + author + " and wants to discuss or " +
+            "ask questions about it. Below is the passage they are currently " +
+            "reading (the previous page, the current page, and the next page). " +
+            "Use it as the context for this conversation; if they refer to " +
+            "\"this page\", \"here\", or \"this part\", they mean this passage.\n\n" +
+            "--- BEGIN PASSAGE ---\n" + bc.context + "\n--- END PASSAGE ---";
+        return base ? (base + "\n\n" + preamble) : preamble;
     },
 
     // Tapped on the "Retry" beside a failed user message -- re-send the turn.
@@ -633,6 +691,11 @@ enyo.kind({
             App._pendingQuery = null;
             this.handleJustTypeQuery(q);
         }
+        if (App._pendingBookChat) {
+            var bc = App._pendingBookChat;
+            App._pendingBookChat = null;
+            this.handleBookChat(bc);
+        }
         // Cold-launch params may already be set (deduped against deviceready).
         if (window.PalmSystem) {
             _jtOnLaunchParams(PalmSystem.launchParams);
@@ -678,5 +741,10 @@ enyo.kind({
     handleJustTypeQuery: function(query) {
         this.setIndex(0);
         this.$.chatView.handleJustTypeQuery(query);
+    },
+
+    handleBookChat: function(bc) {
+        this.setIndex(0);
+        this.$.chatView.handleBookChat(bc);
     }
 });

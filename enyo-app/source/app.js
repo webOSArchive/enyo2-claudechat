@@ -15,9 +15,10 @@
 // Controls receive a rendered() lifecycle callback, so an Application-level
 // rendered() override would never run.
 var App = App || {};
-App._appView = null;      // the RootView, set by App.RootView.rendered()
-App._pendingQuery = null; // a query that arrived before the view existed
-App._lastRaw = null;      // dedupe: raw launchParams string already handled
+App._appView = null;        // the RootView, set by App.RootView.rendered()
+App._pendingQuery = null;   // a query that arrived before the view existed
+App._pendingBookChat = null;// a book-chat handoff that arrived before the view existed
+App._lastRaw = null;        // dedupe: raw launchParams string already handled
 
 // webOS URI-encodes the text it substitutes for #{searchTerms} (e.g. spaces
 // arrive as %20), so decode it -- tolerantly, since a stray "%" would throw.
@@ -34,8 +35,23 @@ function _jtOnLaunchParams(raw) {
 
     var lp = null;
     try { lp = JSON.parse(raw); } catch (e) { return; }
-    if (!lp || !lp.query) { return; }
+    if (!lp) { return; }
 
+    // Book-chat handoff (e.g. from the Papyrus e-reader): distinct from a
+    // JustType search. Carries the passage the user is reading as context plus
+    // the book's title/author; the input is left empty for the user's question.
+    if (lp.mode === "bookchat") {
+        var bc = {
+            context: _jtDecode(lp.context || ""),
+            title:   _jtDecode(lp.title || ""),
+            author:  _jtDecode(lp.author || "")
+        };
+        if (App._appView) { App._appView.handleBookChat(bc); }
+        else { App._pendingBookChat = bc; }
+        return;
+    }
+
+    if (!lp.query) { return; }
     var query = _jtDecode(lp.query);
     if (App._appView) { App._appView.handleJustTypeQuery(query); }
     else { App._pendingQuery = query; }
