@@ -44,7 +44,7 @@ git clone --recurse-submodules <this-repo>
 cd webos-claude
 ```
 
-The Enyo framework and UI libraries are included as git submodules (`enyo-app/enyo`, `enyo-app/lib/layout`, `enyo-app/lib/onyx`). If you cloned without `--recurse-submodules`, run:
+The Enyo framework and UI libraries are included as git submodules (`enyo-app/enyo`, `enyo-app/lib/layout`, `enyo-app/lib/onyx`), from webOSArchive's maintained Enyo 2.5 (branch `2.5-webosarchive` of [enyo2](https://github.com/webOSArchive/enyo2), [enyo2-onyx](https://github.com/webOSArchive/enyo2-onyx) and [enyo2-layout](https://github.com/webOSArchive/enyo2-layout)). Fix the framework there, not here. If you cloned without `--recurse-submodules`, run:
 
 ```bash
 git submodule update --init
@@ -78,8 +78,8 @@ node proxy.js             # proxies api.anthropic.com on localhost:8283
 
 ## Tech Stack
 
-- **[Enyo 2.5.1](https://github.com/enyojs/enyo)** — JavaScript framework for webOS
-- **[Onyx](https://github.com/enyojs/onyx)** — Enyo UI component library
+- **[Enyo 2.5.1](https://github.com/webOSArchive/enyo2)** — JavaScript framework for webOS
+- **[Onyx](https://github.com/webOSArchive/enyo2-onyx)** — Enyo UI component library
 - **[Cordova webOS](https://github.com/codepoet80/webos-cordova)** — webOS platform bridge
 - ES5 JavaScript throughout (no build transpilation — the TouchPad's WebKit runs it directly)
 - Anthropic [Messages API](https://docs.anthropic.com/en/api/messages)
