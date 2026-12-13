@@ -44,7 +44,7 @@ git clone --recurse-submodules <this-repo>
 cd webos-claude
 ```
 
-The Enyo framework and UI libraries are included as git submodules (`enyo-app/enyo`, `enyo-app/lib/layout`, `enyo-app/lib/onyx`), from webOSArchive's maintained Enyo 2.5 (branch `2.5-webosarchive` of [enyo2](https://github.com/webOSArchive/enyo2), [enyo2-onyx](https://github.com/webOSArchive/enyo2-onyx) and [enyo2-layout](https://github.com/webOSArchive/enyo2-layout)). Fix the framework there, not here. If you cloned without `--recurse-submodules`, run:
+The Enyo framework and UI libraries are included as git submodules (`enyo-app/enyo`, `enyo-app/lib/layout`, `enyo-app/lib/onyx`), from webOSArchive's maintained Enyo 2.5 (branch `2.5-webosarchive` of [enyo2](https://github.com/webOSArchive/enyo2), [enyo2-onyx](https://github.com/webOSArchive/enyo2-onyx) and [enyo2-layout](https://github.com/webOSArchive/enyo2-layout)). Fix the framework there, not here. `build.sh` moves them to that branch's head on every build, so a framework fix reaches the app at its next build: commit the moved submodule pointers with it. `ENYO_PIN=1 ./build.sh ...` builds the recorded commits instead, e.g. to rebuild an old release. If you cloned without `--recurse-submodules`, run:
 
 ```bash
 git submodule update --init
